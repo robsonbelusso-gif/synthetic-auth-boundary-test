@@ -1,0 +1,32 @@
+# LOCAL CANDIDATE. Do not place under .github/workflows or enable.
+# Sentinels require separately reviewed authorized isolated PUBLIC repository.
+name: Synthetic auth boundary (one reviewed manual run)
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_sha:
+        description: Exact already reviewed fixture commit SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  synthetic-auth:
+    if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && github.event.repository.private == false && github.event.repository.fork == false && github.repository == 'UNAPPROVED/UNAPPROVED' && github.repository_id == '0' && github.ref == 'refs/heads/UNAPPROVED' && github.sha == inputs.reviewed_sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: synthetic-auth-single
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+          lfs: false
+      - name: Synthetic local Auth and REST
+        shell: bash
+        run: |
+          env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$RUNNER_TEMP"             MUSE_APPROVAL=UNAPPROVED MUSE_REVIEWED_DESTINATION=UNAPPROVED MUSE_ISOLATION_REVIEW=UNAPPROVED             GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" RUNNER_TEMP="$RUNNER_TEMP" bash ./run-fixture.sh
