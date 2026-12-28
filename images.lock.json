@@ -2,8 +2,29 @@
   "scope": "synthetic only, no pull/run authorized by this file",
   "platform": "linux/amd64",
   "images": {
-    "db": {"tag": "supabase/postgres:17.6.1.172", "manifest": "docker.io/supabase/postgres@sha256:6ded31e51e618dc6973a812534c61bdf438f69a3c5d675f219bb055672f56b12", "index": "sha256:9468db51b26ebb11bf29b6be2f061ac9fd6f3912a0f311c3e84f4ba96e097a9f", "source": "https://hub.docker.com/layers/supabase/postgres/17.6.1.172/images/sha256-6ded31e51e618dc6973a812534c61bdf438f69a3c5d675f219bb055672f56b12"},
-    "auth": {"tag": "supabase/gotrue:v2.200.0", "manifest": "docker.io/supabase/gotrue@sha256:b782026e322b3a6926c36cf2037b3d68e2a821f76e0c3fc5548d9cef47f395dd", "index": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e", "source": "https://hub.docker.com/layers/supabase/gotrue/v2.200.0/images/sha256-b782026e322b3a6926c36cf2037b3d68e2a821f76e0c3fc5548d9cef47f395dd"},
-    "rest": {"tag": "postgrest/postgrest:v14.18", "manifest": "docker.io/postgrest/postgrest@sha256:c847127074bd26e1b8d3f7c0e6e01e5346f4b85dd34f5d699fd230af960827c0", "index": "sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf", "source": "https://hub.docker.com/layers/postgrest/postgrest/v14.18/images/sha256-c847127074bd26e1b8d3f7c0e6e01e5346f4b85dd34f5d699fd230af960827c0"}
+    "db": {
+      "tag": "supabase/postgres:17.6.1.172",
+      "manifest": "docker.io/supabase/postgres@sha256:6ded31e51e618dc6973a812534c61bdf438f69a3c5d675f219bb055672f56b12",
+      "index": "sha256:9468db51b26ebb11bf29b6be2f061ac9fd6f3912a0f311c3e84f4ba96e097a9f",
+      "source": "https://hub.docker.com/layers/supabase/postgres/17.6.1.172/images/sha256-6ded31e51e618dc6973a812534c61bdf438f69a3c5d675f219bb055672f56b12"
+    },
+    "auth": {
+      "tag": "supabase/gotrue:v2.200.0",
+      "manifest": "docker.io/supabase/gotrue@sha256:b782026e322b3a6926c36cf2037b3d68e2a821f76e0c3fc5548d9cef47f395dd",
+      "index": "sha256:d802683e59043f37d2e08be01cdbdc496f0003d971b0baff6963060180cc601e",
+      "source": "https://hub.docker.com/layers/supabase/gotrue/v2.200.0/images/sha256-b782026e322b3a6926c36cf2037b3d68e2a821f76e0c3fc5548d9cef47f395dd"
+    },
+    "rest": {
+      "tag": "postgrest/postgrest:v14.18",
+      "manifest": "docker.io/postgrest/postgrest@sha256:c847127074bd26e1b8d3f7c0e6e01e5346f4b85dd34f5d699fd230af960827c0",
+      "index": "sha256:c7cd7e265a85b05248abf53f4473fcec7e327c282d0bd0cf60f1551996d09fcf",
+      "source": "https://hub.docker.com/layers/postgrest/postgrest/v14.18/images/sha256-c847127074bd26e1b8d3f7c0e6e01e5346f4b85dd34f5d699fd230af960827c0"
+    },
+    "harness": {
+      "tag": "library/python:3.13.18-alpine3.25",
+      "manifest": "docker.io/library/python@sha256:8f4d8ec8d5b2dfa4e337d6d8daf296a1f71203635ba2a1986873e3f617ec8391",
+      "index": "sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e",
+      "source": "https://hub.docker.com/layers/library/python/3.13-alpine/images/sha256-8f4d8ec8d5b2dfa4e337d6d8daf296a1f71203635ba2a1986873e3f617ec8391"
+    }
   }
 }

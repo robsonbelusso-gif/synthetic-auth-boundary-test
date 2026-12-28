@@ -19,6 +19,8 @@ def digest(x): return "sha256:"+hashlib.sha256(x).hexdigest()
 LOCK=json.loads(pathlib.Path(__file__).with_name("images.lock.json").read_text())
 os.umask(0o077)
 stage="gate"
+check_id="predicate"
+exit_code=None
 created=[]
 baseline=None
 daemon=None
@@ -30,7 +32,8 @@ signal.signal(signal.SIGTERM,stop)
 signal.signal(signal.SIGINT,stop)
 try:
     # Deliberately mismatched by workflow; requires a separate review/activation.
-    req(os.environ.get("PREFLIGHT_APPROVAL")=="REVIEWED_LOOPBACK_AUTH_FIXTURE")
+    req(os.environ.get("PREFLIGHT_APPROVAL")=="REVIEWED_LOOPBACK_AUTH_FIXTURE_R2")
+    req(os.environ.get("NEW_ONE_SHOT_APPROVAL")=="EXPLICIT_NEW_ONE_SHOT_APPROVAL_REQUIRED")
     req(os.environ.get("SERVICE_APPROVAL")=="REVIEWED_SYNTHETIC_SERVICE_PHASE")
     req(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted")
     req(os.environ.get("RUNNER_OS")=="Linux" and os.environ.get("RUNNER_ARCH")=="X64")
@@ -68,43 +71,62 @@ try:
         req(image["Id"]==config and image["Os"]=="linux" and image["Architecture"]=="amd64")
         req(ref in image["RepoDigests"] or ref.removeprefix("docker.io/") in image["RepoDigests"])
         images[kind]=image
-    stage="credential-free-shell"
+    stage="image-config-anchor"
     nonce=uuid.uuid4().hex[:10]
     name="loopback-"+nonce; label="synthetic.preflight="+nonce
-    ref=LOCK["images"]["db"]["manifest"]; image=images["db"]
+    ref=LOCK["images"]["harness"]["manifest"]; image=images["harness"]
     volumes=set((image["Config"].get("Volumes") or {}).keys())
-    req(volumes.issubset({"/var/lib/postgresql/data"}))
-    tmpfs=["--tmpfs","/var/lib/postgresql/data:rw,noexec,nosuid,nodev,size=1048576"] if volumes else []
-    shell="exec python3 -c 'import time;time.sleep(600)'"
+    req(not volumes)
+    tmpfs=[]
+    python="/usr/local/bin/python3"
+    shell="import time;time.sleep(600)"
     # No environment supplied except the pinned image defaults. No real or synthetic password/JWT created.
-    req(not any(re.search(r"(SECRET|PASSWORD|TOKEN|API_KEY|ACCESS_KEY)",x.split("=",1)[0],re.I) for x in image["Config"]["Env"]))
+    # Exact official image defaults; GPG_KEY is a public signing-key fingerprint, not a secret.
+    envkeys={x.split("=",1)[0] for x in image["Config"]["Env"]}
+    req(envkeys=={"PATH","LANG","GPG_KEY","PYTHON_VERSION","PYTHON_SHA256"})
+    req("PYTHON_VERSION=3.13.18" in image["Config"]["Env"])
     host_net=os.readlink("/proc/self/ns/net")
     def inspect(cid,role,mode,running):
+        global check_id,exit_code
+        check_id="inspect-call"
         c=one(dj("container","inspect",cid)); h=c["HostConfig"]; conf=c["Config"]
+        check_id="identity-state"
+        if running and not c["State"]["Running"] and c["State"].get("ExitCode") in (126,127):exit_code=c["State"]["ExitCode"]
         req(c["Id"]==cid and c["Image"]==image["Id"] and c["Name"]=="/"+name+"-"+role and c["State"]["Running"] is running)
-        req(conf["Entrypoint"]==["/bin/sh"] and conf["Cmd"]==["-c",shell] and conf["User"]=="65534:65534" and conf["Env"]==image["Config"]["Env"])
+        check_id="entrypoint-env"
+        req(conf["Entrypoint"]==[python] and conf["Cmd"]==["-I","-B","-c",shell] and conf["User"]=="65534:65534" and sorted(conf["Env"])==sorted(image["Config"]["Env"]))
+        check_id="network-capabilities"
         req(conf["Labels"]["synthetic.preflight"]==nonce and h["NetworkMode"]==mode and h["ReadonlyRootfs"] and h["CapDrop"]==["ALL"] and h["SecurityOpt"]==["no-new-privileges:true"])
+        check_id="dns"
         req(h["Dns"]==(["127.0.0.1"] if role=="anchor" else []) or (role!="anchor" and not h["Dns"]))
+        check_id="privileges-restart"
         req(not h["Privileged"] and not h["PublishAllPorts"] and h["RestartPolicy"]["Name"] in ("","no"))
+        check_id="logs-healthcheck"
         req(h["LogConfig"]["Type"]=="none" and conf.get("Healthcheck",{}).get("Test")==["NONE"])
+        check_id="mounts-device-publish"
         for key in ("Binds","Mounts","VolumesFrom","CapAdd","Devices","DeviceRequests","DeviceCgroupRules","Links","ExtraHosts","PortBindings","DnsSearch","DnsOptions"):
             req(not h.get(key))
+        check_id="namespaces"
         for key in ("PidMode","IpcMode","UTSMode","UsernsMode"):
             req(h.get(key,"")!="host" and not h.get(key,"").startswith("container:"))
+        check_id="tmpfs"
         req((h.get("Tmpfs") or {})==({"/var/lib/postgresql/data":"rw,noexec,nosuid,nodev,size=1048576"} if volumes else {}))
         req(not any(m.get("Type")!="tmpfs" or m.get("Destination") not in volumes for m in c.get("Mounts",[])))
+        check_id="network-attachments"
         req(not any((c["NetworkSettings"].get("Ports") or {}).values()))
         nets=c["NetworkSettings"].get("Networks") or {}
         req(set(nets).issubset({"none"}) if role=="anchor" else not nets)
         for n in nets.values():
             req(not n.get("IPAddress") and not n.get("GlobalIPv6Address") and not n.get("Gateway"))
     def create(role,mode):
+        global stage,check_id
+        stage=role+"-create";check_id="create-command"
         dns=["--dns","127.0.0.1"] if role=="anchor" else []
-        cid=hexid(docker("create","--pull","never","--platform","linux/amd64","--network",mode,"--name",name+"-"+role,"--label",label,*dns,"--entrypoint","/bin/sh","--user","65534:65534","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges:true","--pids-limit","24","--memory","128m","--restart","no","--no-healthcheck","--log-driver","none",*tmpfs,ref,"-c",shell))
+        cid=hexid(docker("create","--pull","never","--platform","linux/amd64","--network",mode,"--name",name+"-"+role,"--label",label,*dns,"--entrypoint",python,"--user","65534:65534","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges:true","--pids-limit","24","--memory","128m","--restart","no","--no-healthcheck","--log-driver","none",*tmpfs,ref,"-I","-B","-c",shell))
         created.append((cid,role,mode))
-        inspect(cid,role,mode,False)
-        docker("start",cid)
-        inspect(cid,role,mode,True)
+        stage=role+"-stopped-inspect";inspect(cid,role,mode,False)
+        stage=role+"-start";check_id="start-command";docker("start",cid)
+        stage=role+"-running-inspect";inspect(cid,role,mode,True)
         return cid
     anchor=create("anchor","none")
     stage="namespace-anchor"
@@ -124,7 +146,7 @@ for af,ip in ((socket.AF_INET,'192.0.2.1'),(socket.AF_INET6,'2001:db8::1')):
 print(json.dumps({'net':os.readlink('/proc/self/ns/net'),'pid':os.readlink('/proc/self/ns/pid'),'mnt':os.readlink('/proc/self/ns/mnt')}))
 """
     def ns(cid):
-        result=json.loads(docker("exec",cid,"python3","-c",probe))
+        result=json.loads(docker("exec",cid,python,"-I","-B","-c",probe))
         req(set(result)=={"net","pid","mnt"} and all(re.fullmatch(r"(net|pid|mnt):\[[0-9]+\]",v) for v in result.values()))
         req(result["net"]!=host_net)
         return result
@@ -153,9 +175,9 @@ for _ in range(20):
  except ConnectionRefusedError:time.sleep(.1)
 else:raise RuntimeError()
 """
-    proc=subprocess.Popen(("docker","--host","unix:///var/run/docker.sock","exec",anchor,"python3","-c",server),stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+    proc=subprocess.Popen(("docker","--host","unix:///var/run/docker.sock","exec",anchor,python,"-I","-B","-c",server),stdout=subprocess.PIPE,stderr=subprocess.PIPE)
     try:
-        docker("exec",peer,"python3","-c",client,timeout=8)
+        docker("exec",peer,python,"-I","-B","-c",client,timeout=8)
         proc.communicate(timeout=10);req(proc.returncode==0)
     finally:
         if proc.poll() is None: proc.kill();proc.communicate(timeout=2)
@@ -196,27 +218,34 @@ else:raise RuntimeError()
             except PermissionError:net=call("sudo","-n","readlink",target).decode().strip()
             req(net==a["net"]);req(ns(anchor)==a)
     def service(role):
+        global stage,check_id
+        stage=role+"-image-config";check_id="volume-config"
         mode="container:"+anchor;_i=images[role]
         vol=set((_i["Config"].get("Volumes") or {}).keys())
         req(vol.issubset({"/var/lib/postgresql/data"} if role=="db" else set()))
         args=["--tmpfs","/var/lib/postgresql/data:rw,nosuid,nodev,size=1073741824"] if role=="db" else []
         cmd=["postgres","-c","config_file=/etc/postgresql/postgresql.conf","-c","listen_addresses=127.0.0.1","-c","log_min_messages=fatal"] if role=="db" else []
+        stage=role+"-create";check_id="create-command"
         cid=hexid(docker("create","--pull","never","--platform","linux/amd64","--network",mode,"--name",name+"-"+role,"--label",label,"--env-file",str(runtime/(role+".env")),"--cap-drop","NET_ADMIN","--cap-drop","NET_RAW","--security-opt","no-new-privileges:true","--pids-limit","128","--memory","2g" if role=="db" else "512m","--restart","no","--log-driver","none","--no-healthcheck",*args,LOCK["images"][role]["manifest"],*cmd))
         created.append((cid,role,mode))
-        svc_inspect(cid,role,mode,False)
-        docker("start",cid)
-        svc_inspect(cid,role,mode,True)
+        stage=role+"-stopped-inspect";check_id="service-config";svc_inspect(cid,role,mode,False)
+        stage=role+"-start";check_id="start-command";docker("start",cid)
+        stage=role+"-running-inspect";check_id="service-config";svc_inspect(cid,role,mode,True)
         return cid
     def execute_in(cid,*args,stdin=None,timeout=20):
         return subprocess.run(("docker","--host","unix:///var/run/docker.sock","exec","-i",cid,*args),input=stdin,capture_output=True,check=True,timeout=timeout).stdout
     def pg(*args,stdin=None):
         return execute_in(db,"psql","-X","-v","ON_ERROR_STOP=1","-U","supabase_admin","-d","postgres",*args,stdin=stdin)
     db=service("db")
+    stage="db-psql-availability";check_id="psql-version"
+    req(execute_in(db,"psql","--version").startswith(b"psql (PostgreSQL) "))
+    stage="db-ready";check_id="local-query"
     for _ in range(30):
         try:
             req(pg("-Atqc","SELECT 1").strip()==b"1");break
         except Exception:time.sleep(1)
     else:raise RuntimeError()
+    stage="db-bootstrap";check_id="listen-addresses"
     req(pg("-Atqc","SHOW listen_addresses").strip()==b"127.0.0.1")
     pg(stdin=(runtime/"bootstrap.private.sql").read_bytes())
     ready_code=r"""import urllib.request,sys,time
@@ -230,10 +259,13 @@ for _ in range(25):
 sys.exit(1)
 """
     auth=service("auth")
-    execute_in(anchor,"python3","-c",ready_code,"http://127.0.0.1:54321/health",timeout=40)
+    stage="auth-ready";check_id="local-http"
+    execute_in(anchor,python,"-I","-B","-c",ready_code,"http://127.0.0.1:54321/health",timeout=40)
+    stage="fixture-schema";check_id="synthetic-sql"
     pg(stdin=(source/"fixture.sql").read_bytes())
     rest=service("rest")
-    execute_in(anchor,"python3","-c",ready_code,"http://127.0.0.1:54323/",timeout=40)
+    stage="rest-ready";check_id="local-http"
+    execute_in(anchor,python,"-I","-B","-c",ready_code,"http://127.0.0.1:54323/",timeout=40)
     stage="auth-rest-proof"
     for cid,role,mode in created:
         (inspect if role in ("anchor","peer") else svc_inspect)(cid,role,mode,True)
@@ -250,12 +282,14 @@ assert set(tcp)=={('tcp','0100007F:1538'),('tcp','0100007F:D431'),('tcp','010000
 for file in ('udp','udp6'):
  assert not pathlib.Path('/proc/net/'+file).read_text().splitlines()[1:]
 """
-    execute_in(anchor,"python3","-c",listener_code)
-    result=execute_in(anchor,"python3","-",stdin=(source/"auth_rest.py").read_bytes(),timeout=90)
+    execute_in(anchor,python,"-I","-B","-c",listener_code)
+    result=execute_in(anchor,python,"-I","-B","-",stdin=(source/"auth_rest.py").read_bytes(),timeout=90)
     req(result==b"PASS synthetic auth/rest 12 checks\n")
     ok=True
-except Exception:
-    print("FAIL "+stage,flush=True)
+except Exception as error:
+    # Only fixed enumerated stages/check identifiers and two safe exit codes; never exceptions, argv, stderr, IDs, env, payload.
+    if isinstance(error,subprocess.CalledProcessError) and error.returncode in (126,127):exit_code=error.returncode
+    print("FAIL "+stage+" "+check_id+((" exit-"+str(exit_code)) if exit_code in (126,127) else ""),flush=True)
 finally:
     try:
         if baseline is not None:
